@@ -1367,7 +1367,7 @@ function myCtx(){
     where:USER.where||PROG.where||'gym',cardio14:cardioRecent(14)};
 }
 function clientCtx(c){
-  const r=c.snap,lifts={};for(const id in r.lifts||{})lifts[id]=(r.lifts[id]||[]).map(h=>({t:h.t,sr:h.sr,r:h.r,sets:(h.s||[]).map(x=>({kg:+x[0]||0,reps:+x[1]||0,min:+x[2]||0,km:+x[3]||0}))}));
+  const r=c.snap,lifts={};for(const id in r.lifts||{})lifts[id]=(r.lifts[id]||[]).map(h=>({t:h.t||(h.d||0)*864e5,sr:h.sr,r:h.r,sets:(h.s||[]).map(x=>({kg:+x[0]||0,reps:+x[1]||0,min:+x[2]||0,km:+x[3]||0}))}));
   return{name:r.from.name,goal:GOALS[r.goal]?r.goal:'muscle',level:r.level||'beginner',profile:r.profile||{},checks:r.checks||[],lifts,next:r.next,week:r.week||[],prog:r.prog||{},adh:r.adh,diet:r.diet,targets:null,where:r.where||'gym',cardio14:r.cardio14||0};
 }
 
@@ -1504,6 +1504,19 @@ function coachLine(it,w,d,i){
 const enc=o=>'PFIT1.'+btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 function dec(text){const t=String(text||''),i=t.indexOf('PFIT1.');if(i<0)return null;const m=t.slice(i+6).replace(/\s+/g,'').match(/^[A-Za-z0-9_-]+/);if(!m)return null;
   let s=m[0].replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';try{const o=JSON.parse(decodeURIComponent(escape(atob(s))));return o&&typeof o==='object'?o:null;}catch(e){return null;}}
+/* PFIT2 = deflate-compressed JSON, about 5-8x shorter than PFIT1. PFIT1 is still read, and still written where the phone has no CompressionStream. */
+const CLEAN=t=>String(t||'').replace(/[\s\u00AD\u200B-\u200D\u2060\uFEFF]/g,'');   // spaces, line breaks and invisible characters messaging apps add
+const b64u=u=>{let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+const unb64u=t=>{let s=t.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;};
+const zpipe=(u,S)=>new Response(new Blob([u]).stream().pipeThrough(new S('deflate'))).arrayBuffer().then(x=>new Uint8Array(x));
+async function encZ(o){if(typeof CompressionStream!=='function')return enc(o);return 'PFIT2.'+b64u(await zpipe(new TextEncoder().encode(JSON.stringify(o)),CompressionStream));}
+async function decZ(text){const t=CLEAN(text),i=t.indexOf('PFIT2.');
+  if(i<0){const o=dec(t);return o?{o}:{err:/PFIT1\./.test(t)?'cut':'none'};}
+  const m=t.slice(i+6).match(/^[A-Za-z0-9_-]+/);if(!m)return{err:'cut'};
+  if(typeof DecompressionStream!=='function')return{err:'old'};
+  try{const o=JSON.parse(new TextDecoder().decode(await zpipe(unb64u(m[0]),DecompressionStream)));return o&&typeof o==='object'?{o}:{err:'cut'};}catch(e){return{err:'cut'};}}
+const CODE_ERR={cut:'This code is incomplete: part of it was lost on the way. Copy the whole message again (from “PFIT” to the very end), or ask them to send it again.',
+  old:'This code needs a newer browser. Update the phone (iPhone: iOS 16.4 or later; Android: update “Android System WebView” in the Play Store).'};
 function shareOut(text,boxId,msgId){
   const say=t=>{const m=document.getElementById(msgId);if(m){m.textContent=t;m.className='msg';}};
   if(window.AndroidApp&&AndroidApp.share){AndroidApp.share(text);say('Pick an app to send it with, e.g. WhatsApp or email.');return;}
@@ -1517,7 +1530,8 @@ function shareOut(text,boxId,msgId){
 const trainerCard=()=>({t:'trainer',id:USER.id,name:USER.name||'Trainer',contact:USER.contact||'',bio:USER.bio||'',spec:USER.spec||''});
 function buildReport(msg){
   const ctx=myCtx(),lifts={};
-  for(const id in ctx.lifts)lifts[id]=ctx.lifts[id].slice(-4).map(h=>({t:h.t,sr:h.sr,r:h.r,s:h.sets.map(x=>x.min?[x.kg,x.reps,x.min,x.km]:[x.kg,x.reps])}));
+  /* last 3 sessions with data (the stall check reads 3); only the latest needs its rep range */
+  for(const id in ctx.lifts)lifts[id]=ctx.lifts[id].filter(h=>h.sets.some(x=>x.kg>0||x.reps>0||x.min>0)).slice(-3).map((h,i,a)=>({d:Math.round(h.t/864e5),...(i===a.length-1?{sr:h.sr}:{}),s:h.sets.map(x=>x.min?[x.kg,x.reps,x.min,x.km]:[x.kg,x.reps])}));
   return{t:'report',v:1,id:rid(),at:Date.now(),from:{id:USER.id,name:USER.name||'Trainee'},to:COACH.trainer?COACH.trainer.id:null,goal:ctx.goal,level:ctx.level,
     profile:ctx.profile,checks:CHECKS.slice(-12),lifts,next:ctx.next,week:ctx.week,prog:ctx.prog,adh:ctx.adh,diet:ctx.diet,where:ctx.where,cardio14:ctx.cardio14,msg:msg||''};
 }
@@ -1770,10 +1784,10 @@ function coachClick(b){
   const flash=(id,t,err)=>{CMSG[id]=[t,err];rerenderCoach();};
   if(act==='ctab'){CTAB=b.dataset.t;renderCoach();return true;}
   if(act==='ai'){runAI(b.dataset.k);return true;}
-  if(act==='import'){const src=b.dataset.src,o=dec(document.getElementById(src).value),r=src==='t-in'?trainerImport(o):traineeImport(o);flash(src,r[0],r[1]);return true;}
+  if(act==='import'){const src=b.dataset.src;decZ(document.getElementById(src).value).then(({o,err})=>{const r=CODE_ERR[err]?[CODE_ERR[err],1]:src==='t-in'?trainerImport(o||null):traineeImport(o||null);flash(src,r[0],r[1]);});return true;}
   if(act==='sendreport'){const note=document.getElementById('c-note').value.trim(),rep=buildReport(note);if(note)COACH.msgs.push({t:rep.at,from:'me',text:note});saveCoach();
-    shareOut(`PFit check-in from ${rep.from.name}, ${fmt(new Date(),{day:'numeric',month:'short'})}. To read it: open PFit → Coach → Clients and paste this whole message.\n\n${enc(rep)}`,'c-out','c-out-msg');document.getElementById('c-note').value='';return true;}
-  if(act==='sharecard'){const cd=trainerCard();shareOut(`${cd.name} is inviting you to train with them on PFit. Open PFit → Coach → Your trainer and paste this whole message.\n\n${enc(cd)}`,'t-out','t-out-msg');return true;}
+    encZ(rep).then(code=>shareOut(`PFit check-in from ${rep.from.name}, ${fmt(new Date(),{day:'numeric',month:'short'})}. To read it: open PFit → Coach → Clients and paste this whole message.\n\n${code}`,'c-out','c-out-msg'));document.getElementById('c-note').value='';return true;}
+  if(act==='sharecard'){const cd=trainerCard();encZ(cd).then(code=>shareOut(`${cd.name} is inviting you to train with them on PFit. Open PFit → Coach → Your trainer and paste this whole message.\n\n${code}`,'t-out','t-out-msg'));return true;}
   if(act==='droptrainer'){if(!b.classList.contains('arm')){b.classList.add('arm','danger');b.textContent='Tap again to confirm';return true;}COACH.trainer=null;COACH.targets=null;COACH.weights={};saveCoach();rerenderCoach();return true;}
   if(act==='delcheck'){CHECKS=CHECKS.filter(c=>c.d!==b.dataset.d);saveChecks();rerenderCoach();return true;}
   if(act==='useprog'){switchPlan(b.dataset.id);rerenderCoach();return true;}
@@ -1793,7 +1807,7 @@ function coachClick(b){
     const goal=document.getElementById('cp-goal').value,kcal=num(document.getElementById('cp-kcal').value),p=num(document.getElementById('cp-p').value),msg=document.getElementById('cp-msg').value.trim();
     const plan={t:'plan',id:rid(),at:Date.now(),from:trainerCard(),to:c.snap.from.id,goal,targets:{kcal,p},weights,program,msg};
     c.sent={kcal,p,goal,at:plan.at};if(msg)c.msgs.push({t:plan.at,from:'trainer',text:msg});c.draft={};saveClients();
-    shareOut(`Your PFit plan from ${plan.from.name}. Open PFit → Coach → Your trainer and paste this whole message.\n\n${enc(plan)}`,'cp-out','cp-out-msg');return true;}
+    encZ(plan).then(code=>shareOut(`Your PFit plan from ${plan.from.name}. Open PFit → Coach → Your trainer and paste this whole message.\n\n${code}`,'cp-out','cp-out-msg'));return true;}
   return false;
 }
 function coachChange(t){

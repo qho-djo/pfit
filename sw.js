@@ -1,5 +1,5 @@
 // Offline support for the web / iPhone version. Bump VERSION on every release so phones fetch the new files.
-const VERSION = 'pfit-1.3.1';
+const VERSION = 'pfit-1.3.2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
   'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/barlow-latin-400-normal.woff2', 'fonts/barlow-latin-600-normal.woff2', 'fonts/barlow-latin-700-normal.woff2',
